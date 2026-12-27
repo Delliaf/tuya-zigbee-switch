@@ -1,0 +1,16 @@
+[
+  {
+    "fileName": "tlc_switch-1.1.3-ec9e92b1-forced.zigbee",
+    "fileVersion": 4294967295,
+    "fileSize": 182210,
+    "url": "https://github.com/romasku/tuya-zigbee-switch/raw/c48d237b06bf27cf5450f095ca8bff35b96c1fc8/bin/router/SWITCH_BSEED_TOUCH_TS0013/tlc_switch-1.1.3-ec9e92b1-forced.zigbee",
+    "imageType": 43570,
+    "manufacturerCode": 4417,
+    "sha512": "fb5fe7bfa47b051f6dcb7a27f9806141ccbb0bd563ff3ebc0dab38b2940a96e2299814a41a3e42248a4e3ca70742566c8fcd2b405f7bbd82decdf1ec6a4ec239",
+    "otaHeaderString": "Telink OTA Image\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+    "manufacturerName": [
+      "_TZ3000_5e5ptb24",
+      "5e5ptb24"
+    ]
+  }
+]

@@ -1,0 +1,118 @@
+name: Build TS0013-BS Router OTA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ts0013-follow-bound]
+    paths:
+      - '.github/workflows/build-ts0013.yml'
+      - 'src/**'
+      - 'tests/**'
+      - 'VERSION'
+      - 'helper_scripts/templates/switch_custom.js.jinja'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ts0013-ota-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Do not publish from an upstream checkout or an arbitrary branch.
+    if: github.event.repository.fork == true && github.ref_name == 'ts0013-follow-bound'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make gcc yq unzip wget curl
+
+      - name: Prepare Python dependencies
+        run: make setup_venv
+
+      - name: Run simulator tests
+        run: |
+          source .venv/bin/activate
+          make tests
+
+      - name: Install Telink SDK and TC32 compiler
+        run: make telink/tools/sdk telink/tools/toolchain
+
+      - name: Build only TS0013-BS Router
+        run: |
+          source .venv/bin/activate
+          git branch --set-upstream-to="origin/${GITHUB_REF_NAME}"
+          BOARD=SWITCH_BSEED_TOUCH_TS0013 DEVICE_TYPE=router make board/build
+          make tools/update_converters
+
+      - name: Verify the OTA image and stage only matching firmware
+        run: |
+          source .venv/bin/activate
+          python - <<'PY'
+          import hashlib
+          import json
+          import struct
+          import zlib
+          from pathlib import Path
+
+          folder = Path("bin/router/SWITCH_BSEED_TOUCH_TS0013")
+          images = [p for p in folder.glob("tlc_switch-1.1.4-*.zigbee")
+                    if not p.stem.endswith(("-forced", "-from_tuya"))]
+          assert len(images) == 1, images
+          ota = images[0]
+          image = ota.read_bytes()
+          magic, _, header_size, flags, mfr, image_type, version, _, _, size = struct.unpack_from(
+              "<I5HIH32sI", image)
+          assert (magic, header_size, flags, mfr, image_type) == (0x0BEEF11E, 56, 0, 4417, 43570)
+          assert 285421568 < version < 0xFFFFFFFF
+          assert version >> 8 == 0x110430
+          assert size == len(image)
+          tag, length = struct.unpack_from("<HI", image, header_size)
+          payload = image[header_size + 6:]
+          assert tag == 0 and length == len(payload)
+          assert int.from_bytes(payload[2:6], "little") == version
+          assert payload[6:8] == b"\x5d\x02"
+          assert int.from_bytes(payload[-4:], "little") == (zlib.crc32(payload[:-4]) ^ 0xFFFFFFFF)
+          entries = json.loads(Path("zigbee2mqtt/ota/index_router.json").read_text())
+          entry = next(e for e in entries if e["fileName"] == ota.name
+                       and e["imageType"] == 43570
+                       and e["manufacturerCode"] == 4417
+                       and "5e5ptb24" in e.get("manufacturerName", []))
+          assert entry["sha512"] == hashlib.sha512(image).hexdigest()
+          assert entry["fileSize"] == len(image) and entry["fileVersion"] == version
+          Path("ts0013-index-entry.json").write_text(json.dumps(entry))
+          Path("ts0013-ota-path.txt").write_text(str(ota))
+          print(f"Verified {ota}: {version:#010x}, {len(image)} bytes")
+          PY
+          ota="$(cat ts0013-ota-path.txt)"
+          git add -f "$ota" "${ota%.zigbee}.bin" zigbee2mqtt/converters/switch_custom.js
+
+      - name: Publish firmware and pinned single-device OTA index
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --cached --quiet || git commit -m "Build TS0013-BS Router OTA"
+          export FIRMWARE_SHA="$(git rev-parse HEAD)"
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          entry = json.loads(Path("ts0013-index-entry.json").read_text())
+          ota = Path("ts0013-ota-path.txt").read_text()
+          entry["url"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/raw/{os.environ['FIRMWARE_SHA']}/{ota}"
+          Path("zigbee2mqtt/ota/index_ts0013_router.json").write_text(json.dumps([entry], indent=2) + "\n")
+          PY
+          git add zigbee2mqtt/ota/index_ts0013_router.json
+          git diff --cached --quiet || git commit -m "Publish pinned TS0013-BS OTA index"
+          git push origin HEAD:"${GITHUB_REF_NAME}"
