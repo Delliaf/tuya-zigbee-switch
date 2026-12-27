@@ -114,14 +114,18 @@ const romasku = {
             description: "Action of the switch: 'released' or 'press' or 'long_press'",
             entityCategory: "diagnostic",
         }),
-    relayIndicatorMode: (name, endpointName) =>
+    relayIndicatorMode: (name, endpointName, extended = false) =>
         enumLookup({
             name,
             endpointName,
-            lookup: { same: 0, opposite: 1, manual: 2 },
+            lookup: extended
+                ? { same: 0, opposite: 1, manual: 2, manual_no_flash: 3, follow_bound: 4 }
+                : { same: 0, opposite: 1, manual: 2 },
             cluster: "genOnOff",
             attribute: { ID: 0xff01, type: 0x30 }, // Enum8
-            description: "Mode for the relay indicator LED",
+            description: extended
+                ? "manual_no_flash suppresses button flashes. follow_bound mirrors OnOff reports from one directly bound device (reverse binding required; local relay mode unchanged). Both require matching firmware."
+                : "Mode for the relay indicator LED",
             entityCategory: "config",
         }),
     relayIndicator: (name, endpointName) =>
@@ -209,8 +213,10 @@ const romasku = {
                 const parts = value.slice(0, -1).split(';');  // Drop last ;
                 if (parts.length < 2) throw new Error("Model and/or manufacturer missing");
                 for (const part of parts.slice(2)) {
-                    if (part == 'SLP') {
-                        continue;   
+                    if (part.startsWith('LP')) {
+                        continue;
+                    } else if (part.startsWith('PD')) {
+                        continue;
                     } else if (part[0] == 'D') {
                         if (!/^D\d+$/.test(part)) {
                             throw new Error(`Debounce option ${part} is invalid. Use D<N>, e.g. D100 or D0`);
@@ -238,7 +244,7 @@ const romasku = {
                     } else if(part[0] == 'i') {
                         ; // TODO: write validation
                     } else {
-                        throw new Error(`Invalid entry ${part}. Should start with one of B, BT, C, D, I, L, M, R, S, SLP, X, i`);
+                        throw new Error(`Invalid entry ${part}. Should start with one of B, BT, C, D, I, L, LP, M, PD, R, S, X, i`);
                     }
                 }
             },
@@ -11508,11 +11514,11 @@ const definitions = [
             romasku.bindedMode("switch_right_binded_mode", "switch_right"),
             romasku.longPressDuration("switch_right_long_press_duration", "switch_right"),
             romasku.levelMoveRate("switch_right_level_move_rate", "switch_right"),
-            romasku.relayIndicatorMode("relay_left_indicator_mode", "relay_left"),
+            romasku.relayIndicatorMode("relay_left_indicator_mode", "relay_left", true),
             romasku.relayIndicator("relay_left_indicator", "relay_left"),
-            romasku.relayIndicatorMode("relay_middle_indicator_mode", "relay_middle"),
+            romasku.relayIndicatorMode("relay_middle_indicator_mode", "relay_middle", true),
             romasku.relayIndicator("relay_middle_indicator", "relay_middle"),
-            romasku.relayIndicatorMode("relay_right_indicator_mode", "relay_right"),
+            romasku.relayIndicatorMode("relay_right_indicator_mode", "relay_right", true),
             romasku.relayIndicator("relay_right_indicator", "relay_right"),
         ],
         meta: { multiEndpoint: true },
@@ -16795,7 +16801,6 @@ const definitions = [
             deviceEndpoints({ endpoints: {"switch_left": 1, "switch_right": 2, "relay_left": 3, "relay_right": 4, } }),
             romasku.deviceConfig("device_config", "switch_left"),
             romasku.multiPressResetCount("multi_press_reset_count", "switch_left"),
-            romasku.networkIndicator("network_led", "switch_left"),
             onOff({ endpointNames: ["relay_left", "relay_right"] }),
             romasku.pressAction("switch_left_press_action", "switch_left"),
             romasku.switchMode("switch_left_mode", "switch_left"),
