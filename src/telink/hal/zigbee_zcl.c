@@ -148,6 +148,7 @@ static cluster_forAppCb_t get_cmd_callback_by_cluster_id(u16 cluster_id) {
 // The reverse binding on that device delivers its reports to the button EP.
 static bool report_from_bound_target(const zclIncoming_t *msg) {
     const aps_binding_entry_t *target = NULL;
+
     for (unsigned i = 0; i < APS_BINDING_TABLE_SIZE; ++i) {
         const aps_binding_entry_t *entry = &g_apsBindingTbl[i];
         if (!entry->used || entry->srcEp != msg->msg->indInfo.dst_ep ||

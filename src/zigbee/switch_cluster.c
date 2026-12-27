@@ -48,7 +48,7 @@ static zigbee_relay_cluster *indicator_owner(const zigbee_switch_cluster *cluste
 
 void switch_cluster_on_bound_report(uint8_t switch_ep, uint8_t on) {
     if (switch_ep >= sizeof(switch_cluster_by_endpoint) /
-                         sizeof(switch_cluster_by_endpoint[0])) {
+        sizeof(switch_cluster_by_endpoint[0])) {
         return;
     }
     const zigbee_switch_cluster *cluster = switch_cluster_by_endpoint[switch_ep];
