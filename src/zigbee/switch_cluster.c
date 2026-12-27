@@ -46,9 +46,19 @@ static zigbee_relay_cluster *indicator_owner(const zigbee_switch_cluster *cluste
     return NULL;
 }
 
+uint16_t feedback_status[10];
+
+bool switch_follows_bound(uint8_t ep) {
+    if (!ep || ep >= 10 || !switch_cluster_by_endpoint[ep]) {
+        return false;
+    }
+    const zigbee_relay_cluster *owner = indicator_owner(switch_cluster_by_endpoint[ep]);
+    return owner && owner->indicator_led_mode == ZCL_ONOFF_INDICATOR_MODE_FOLLOW_BOUND;
+}
+
 void switch_cluster_on_bound_report(uint8_t switch_ep, uint8_t on) {
     if (switch_ep >= sizeof(switch_cluster_by_endpoint) /
-                         sizeof(switch_cluster_by_endpoint[0])) {
+        sizeof(switch_cluster_by_endpoint[0])) {
         return;
     }
     const zigbee_switch_cluster *cluster = switch_cluster_by_endpoint[switch_ep];
@@ -150,10 +160,14 @@ void switch_cluster_add_to_endpoint(zigbee_switch_cluster *cluster,
     SETUP_ATTR(7, ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_BINDING_MODE,
                ZCL_DATA_TYPE_ENUM8, ATTR_WRITABLE, cluster->binded_mode);
 
+    feedback_status[cluster->endpoint] = 10000;
+    SETUP_ATTR(8, 0xff06, ZCL_DATA_TYPE_UINT16, ATTR_READONLY,
+               feedback_status[cluster->endpoint]);
+
     // Configuration
     endpoint->clusters[endpoint->cluster_count].cluster_id =
         ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG;
-    endpoint->clusters[endpoint->cluster_count].attribute_count = 8;
+    endpoint->clusters[endpoint->cluster_count].attribute_count = 9;
     endpoint->clusters[endpoint->cluster_count].attributes      = cluster->attr_infos;
     endpoint->clusters[endpoint->cluster_count].is_server       = 1;
     endpoint->cluster_count++;

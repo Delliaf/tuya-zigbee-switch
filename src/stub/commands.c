@@ -154,6 +154,7 @@ static int cmd_zcl_list_attrs(int argc, char **argv) {
 // Simulate a report after the radio HAL has validated the binding.
 static int cmd_bound_onoff(int argc, char **argv) {
     uint8_t ep, on;
+
     if (argc != 3 || parse_u8_dec(argv[1], &ep) || parse_u8_dec(argv[2], &on)) {
         io_res_err("usage");
         return -1;

@@ -3,7 +3,7 @@ name: Build TS0013-BS Router OTA
 on:
   workflow_dispatch:
   push:
-    branches: [ts0013-follow-bound]
+    branches: [ts0013-feedback-diag]
     paths:
       - '.github/workflows/build-ts0013.yml'
       - 'src/**'
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     # Do not publish from an upstream checkout or an arbitrary branch.
-    if: github.event.repository.fork == true && github.ref_name == 'ts0013-follow-bound'
+    if: github.event.repository.fork == true && github.ref_name == 'ts0013-feedback-diag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +67,7 @@ jobs:
           from pathlib import Path
 
           folder = Path("bin/router/SWITCH_BSEED_TOUCH_TS0013")
-          images = [p for p in folder.glob("tlc_switch-1.1.4-*.zigbee")
+          images = [p for p in folder.glob("tlc_switch-1.1.5-*.zigbee")
                     if not p.stem.endswith(("-forced", "-from_tuya"))]
           assert len(images) == 1, images
           ota = images[0]
@@ -75,8 +75,8 @@ jobs:
           magic, _, header_size, flags, mfr, image_type, version, _, _, size = struct.unpack_from(
               "<I5HIH32sI", image)
           assert (magic, header_size, flags, mfr, image_type) == (0x0BEEF11E, 56, 0, 4417, 43570)
-          assert 285421568 < version < 0xFFFFFFFF
-          assert version >> 8 == 0x110430
+          assert 285487106 < version < 0xFFFFFFFF
+          assert version >> 8 == 0x110530
           assert size == len(image)
           tag, length = struct.unpack_from("<HI", image, header_size)
           payload = image[header_size + 6:]
@@ -111,8 +111,8 @@ jobs:
           entry = json.loads(Path("ts0013-index-entry.json").read_text())
           ota = Path("ts0013-ota-path.txt").read_text()
           entry["url"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/raw/{os.environ['FIRMWARE_SHA']}/{ota}"
-          Path("zigbee2mqtt/ota/index_ts0013_router.json").write_text(json.dumps([entry], indent=2) + "\n")
+          Path("zigbee2mqtt/ota/index_ts0013_diag.json").write_text(json.dumps([entry], indent=2) + "\n")
           PY
-          git add zigbee2mqtt/ota/index_ts0013_router.json
+          git add zigbee2mqtt/ota/index_ts0013_diag.json
           git diff --cached --quiet || git commit -m "Publish pinned TS0013-BS OTA index"
           git push origin HEAD:"${GITHUB_REF_NAME}"

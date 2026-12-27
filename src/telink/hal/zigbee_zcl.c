@@ -11,6 +11,8 @@
 #include "telink_size_t_hack.h"
 
 #include "hal/zigbee.h"
+#include "hal/tasks.h"
+#include "hal/timer.h"
 #include "telink_zigbee_hal.h"
 #include "zigbee/battery_cluster.h"
 #include "zigbee/consts.h"
@@ -144,69 +146,193 @@ static cluster_forAppCb_t get_cmd_callback_by_cluster_id(u16 cluster_id) {
     return NULL;
 }
 
-// Accept feedback only from the single unicast OnOff target of this button.
-// The reverse binding on that device delivers its reports to the button EP.
-static bool report_from_bound_target(const zclIncoming_t *msg) {
-    const aps_binding_entry_t *target = NULL;
+// Diagnostic format 1RRQQ: RR = report result, QQ = one-shot read result.
+typedef struct {
+    hal_task_t task;
+    uint32_t sent;
+    u8 ep;
+    u8 seq;
+    bool pending;
+    bool waiting;
+} feedback_query_t;
+
+static feedback_query_t queries[3];
+
+static void trace_feedback(u8 ep, bool read, u8 code) {
+    if (ep == 0 || ep > 3) {
+        return;
+    }
+    uint16_t old = feedback_status[ep];
+    feedback_status[ep] = read ? old - old % 100 + code
+                                 : 10000 + code * 100 + old % 100;
+}
+
+static u8 single_target(u8 ep, const aps_binding_entry_t **target) {
+    *target = NULL;
     for (unsigned i = 0; i < APS_BINDING_TABLE_SIZE; ++i) {
         const aps_binding_entry_t *entry = &g_apsBindingTbl[i];
-        if (!entry->used || entry->srcEp != msg->msg->indInfo.dst_ep ||
+        if (!entry->used || entry->srcEp != ep ||
             entry->clusterId != ZCL_CLUSTER_GEN_ON_OFF) {
             continue;
         }
-        // A group or multiple unicast targets has no unique OnOff state.
-        if (entry->dstAddrMode != APS_LONG_DSTADDR_WITHEP || target != NULL) {
-            return false;
+        if (entry->dstAddrMode != APS_LONG_DSTADDR_WITHEP) {
+            return 12;
         }
-        target = entry;
+        if (*target) {
+            return 13;
+        }
+        *target = entry;
     }
-    if (!target || target->dstExtAddrInfo.dstEp != msg->msg->indInfo.src_ep) {
-        return false;
-    }
+    return *target ? 0 : 11;
+}
 
+static u8 check_source(const zclIncoming_t *msg) {
+    const aps_binding_entry_t *target;
+    u8 result = single_target(msg->msg->indInfo.dst_ep, &target);
+
+    if (result) {
+        return result;
+    }
+    if (target->dstExtAddrInfo.dstEp != msg->msg->indInfo.src_ep) {
+        return 14;
+    }
     addrExt_t resolved;
     const u8 *source;
     if (msg->msg->indInfo.src_addr_mode == APS_SHORT_SRCADDR_WITHEP) {
-        if (zb_getExtAddrByNwkAddr(msg->msg->indInfo.src_short_addr, resolved) != 0) {
-            return false;
+        u16 nwk = msg->msg->indInfo.src_short_addr;
+        if (zb_getExtAddrByNwkAddr(nwk, resolved) != 0) {
+            // Some tables can resolve only the forward mapping.
+            addrExt_t bound;
+            u16 mapped = 0xffff;
+            for (unsigned i = 0; i < sizeof(addrExt_t); ++i) {
+                bound[i] = target->dstExtAddrInfo.extAddr[i];
+            }
+            return nwk < 0xfff8 && zb_getNwkAddrByExtAddr(bound, &mapped) == 0 &&
+                   mapped == nwk ? 0 : 15;
         }
         source = resolved;
     } else if (msg->msg->indInfo.src_addr_mode == APS_LONG_SRCADDR_WITHEP) {
         source = msg->msg->indInfo.src_ext_addr;
     } else {
-        return false;
+        return 16;
     }
     for (unsigned i = 0; i < sizeof(addrExt_t); ++i) {
         if (target->dstExtAddrInfo.extAddr[i] != source[i]) {
-            return false;
+            return 17;
         }
     }
-    return true;
+    return 0;
 }
 
-static void handle_bound_report(const zclIncoming_t *msg) {
-    if (!msg->msg || !msg->attrCmd || msg->hdr.frmCtrl.bf.manufSpec ||
-        msg->hdr.frmCtrl.bf.type != ZCL_FRAME_TYPE_PROFILE_CMD ||
-        msg->hdr.frmCtrl.bf.dir != ZCL_FRAME_SERVER_CLIENT_DIR ||
-        msg->msg->indInfo.profile_id != HA_PROFILE_ID ||
-        msg->msg->indInfo.cluster_id != ZCL_CLUSTER_GEN_ON_OFF ||
-        !report_from_bound_target(msg)) {
+static void query_lamp(void *arg) {
+    feedback_query_t *q = arg;
+    const aps_binding_entry_t *target;
+
+    if (!q->waiting) {
         return;
     }
-    const zclReportCmd_t *report = (const zclReportCmd_t *)msg->attrCmd;
-    for (unsigned i = 0; i < report->numAttr; ++i) {
-        const zclReport_t *attr = &report->attrList[i];
-        if (attr->attrID == ZCL_ATTR_ONOFF && attr->dataType == ZCL_DATA_TYPE_BOOLEAN &&
-            attr->attrData && attr->attrData[0] <= 1) {
-            switch_cluster_on_bound_report(msg->msg->indInfo.dst_ep, attr->attrData[0]);
-            return;
+    q->waiting = false;
+    if (!switch_follows_bound(q->ep) || !zb_isDeviceJoinedNwk()) {
+        trace_feedback(q->ep, true, 6);
+        return;
+    }
+    u8 error = single_target(q->ep, &target);
+    if (error) {
+        trace_feedback(q->ep, true, error);
+        return;
+    }
+    epInfo_t dst = { 0 };
+    dst.profileId = HA_PROFILE_ID;
+    dst.dstAddrMode = APS_DSTADDR_EP_NOTPRESETNT;
+    u8 attr[2] = { 0, 0 };
+    q->seq = ZCL_SEQ_NUM;
+    q->sent = hal_millis();
+    q->pending = zcl_sendCmd(q->ep, &dst, ZCL_CLUSTER_GEN_ON_OFF, ZCL_CMD_READ,
+                             0, ZCL_FRAME_CLIENT_SERVER_DIR, 1, 0, q->seq,
+                             sizeof(attr), attr) == ZCL_STA_SUCCESS;
+    trace_feedback(q->ep, true, q->pending ? 2 : 3);
+}
+
+static void schedule_feedback(u8 ep) {
+    if (ep == 0 || ep > 3 || !switch_follows_bound(ep)) {
+        return;
+    }
+    feedback_query_t *q = &queries[ep - 1];
+    if (!q->ep) {
+        q->ep = ep;
+        q->task.arg = q;
+        q->task.handler = query_lamp;
+        hal_tasks_init(&q->task);
+    }
+    q->pending = false;
+    q->waiting = true;
+    feedback_status[ep] = 10001;
+    hal_tasks_schedule(&q->task, 750);
+}
+
+static void handle_feedback(const zclIncoming_t *msg, bool read) {
+    if (!msg->msg || !msg->attrCmd || msg->msg->indInfo.cluster_id != ZCL_CLUSTER_GEN_ON_OFF) {
+        return;
+    }
+    u8 ep = msg->msg->indInfo.dst_ep;
+    if (!ep || ep > 3) {
+        return;
+    }
+    feedback_query_t *q = &queries[ep - 1];
+    if (read && (!q->pending || msg->hdr.seqNum != q->seq ||
+                 (uint32_t)(hal_millis() - q->sent) > 4000)) {
+        return;
+    }
+    if (msg->hdr.frmCtrl.bf.manufSpec || msg->hdr.frmCtrl.bf.type != ZCL_FRAME_TYPE_PROFILE_CMD ||
+        msg->hdr.frmCtrl.bf.dir != ZCL_FRAME_SERVER_CLIENT_DIR ||
+        msg->msg->indInfo.profile_id != HA_PROFILE_ID) {
+        trace_feedback(ep, read, 10);
+        return;
+    }
+    u8 error = check_source(msg);
+    if (error || !switch_follows_bound(ep)) {
+        trace_feedback(ep, read, error ? error : 19);
+        return;
+    }
+    const u8 *data = NULL;
+    if (read) {
+        const zclReadRspCmd_t *rsp = msg->attrCmd;
+        if (rsp->numAttr == 1 && rsp->attrList[0].attrID == ZCL_ATTR_ONOFF &&
+            rsp->attrList[0].status == ZCL_STA_SUCCESS &&
+            rsp->attrList[0].dataType == ZCL_DATA_TYPE_BOOLEAN) {
+            data = rsp->attrList[0].data;
+        }
+    } else {
+        const zclReportCmd_t *report = msg->attrCmd;
+        for (unsigned i = 0; i < report->numAttr; ++i) {
+            const zclReport_t *attr = &report->attrList[i];
+            if (attr->attrID == ZCL_ATTR_ONOFF && attr->dataType == ZCL_DATA_TYPE_BOOLEAN &&
+                attr->attrData && attr->attrData[0] <= 1) {
+                data = attr->attrData;
+                break;
+            }
         }
     }
+    if (!data || *data > 1) {
+        trace_feedback(ep, read, 18);
+        return;
+    }
+    if (q->waiting || (!read && q->pending)) {
+        trace_feedback(ep, true, 4);
+    }
+    q->waiting = false;
+    q->pending = false;
+    trace_feedback(ep, read, 20 + *data);
+    switch_cluster_on_bound_report(ep, *data);
 }
 
 static void zcl_incoming_message_callback(zclIncoming_t *pInHdlrMsg) {
     if (pInHdlrMsg->hdr.cmd == ZCL_CMD_REPORT) {
-        handle_bound_report(pInHdlrMsg);
+        handle_feedback(pInHdlrMsg, false);
+        return;
+    }
+    if (pInHdlrMsg->hdr.cmd == ZCL_CMD_READ_RSP) {
+        handle_feedback(pInHdlrMsg, true);
         return;
     }
     if (pInHdlrMsg->hdr.cmd == ZCL_CMD_WRITE ||
@@ -226,6 +352,11 @@ static void zcl_incoming_message_callback(zclIncoming_t *pInHdlrMsg) {
 static void af_rx_callback(void *arg) {
     if (zcl_activity_callback != NULL) {
         zcl_activity_callback();
+    }
+    const apsdeDataInd_t *packet = arg;
+    if (packet && packet->indInfo.cluster_id == ZCL_CLUSTER_GEN_ON_OFF &&
+        packet->asduLen >= 3 && (packet->asdu[0] & 7) == 0 && packet->asdu[2] == ZCL_CMD_REPORT) {
+        trace_feedback(packet->indInfo.dst_ep, false, 1);
     }
     zcl_rx_handler(arg);
 }
@@ -313,7 +444,7 @@ hal_zigbee_status_t hal_zigbee_send_cmd_to_bindings(const hal_zigbee_cmd *cmd) {
 
     dstEpInfo.profileId   = HA_PROFILE_ID;
     dstEpInfo.dstAddrMode = APS_DSTADDR_EP_NOTPRESETNT;
-    zcl_sendCmd(cmd->endpoint, &dstEpInfo, cmd->cluster_id, cmd->command_id,
+    u8 result = zcl_sendCmd(cmd->endpoint, &dstEpInfo, cmd->cluster_id, cmd->command_id,
                 cmd->cluster_specific,
                 cmd->direction == HAL_ZIGBEE_DIR_CLIENT_TO_SERVER
                   ? ZCL_FRAME_CLIENT_SERVER_DIR
@@ -321,6 +452,11 @@ hal_zigbee_status_t hal_zigbee_send_cmd_to_bindings(const hal_zigbee_cmd *cmd) {
                 cmd->disable_default_rsp, cmd->manufacturer_code, ZCL_SEQ_NUM,
                 cmd->payload_len, (u8 *)cmd->payload);
 
+    if (result == ZCL_STA_SUCCESS && cmd->cluster_id == ZCL_CLUSTER_GEN_ON_OFF &&
+        cmd->cluster_specific && cmd->command_id <= ZCL_CMD_ONOFF_TOGGLE &&
+        cmd->direction == HAL_ZIGBEE_DIR_CLIENT_TO_SERVER) {
+        schedule_feedback(cmd->endpoint);
+    }
     return HAL_ZIGBEE_OK;
 }
 
