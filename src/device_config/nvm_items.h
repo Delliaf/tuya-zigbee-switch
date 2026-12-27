@@ -28,4 +28,7 @@
 #define NV_ITEM_MULTI_PRESS_RESET_COUNT    33
 #define NV_ITEM_POLL_CONTROL_CONFIG        34
 
+// Separate namespace: leave previous switch and relay records byte-for-byte compatible.
+#define NV_ITEM_FEEDBACK(idx)    (35 + (idx))
+
 #endif /* DEVICE_CONFIG_NVM_ITEMS_H_ */

@@ -46,7 +46,40 @@ static zigbee_relay_cluster *indicator_owner(const zigbee_switch_cluster *cluste
     return NULL;
 }
 
-uint16_t feedback_status[10];
+uint16_t           feedback_status[10];
+feedback_channel_t feedback_channels[4];
+
+// Only persist user preferences. The two bytes of interval are little-endian.
+static void feedback_options(zigbee_switch_cluster *cluster, bool save) {
+    uint8_t ep = cluster->endpoint;
+
+    if (!ep || ep > 3) {
+        return;
+    }
+    feedback_channel_t *f    = &feedback_channels[ep];
+    uint8_t             item = NV_ITEM_FEEDBACK(cluster->switch_idx);
+    uint8_t             data[3];
+    if (save) {
+        if (f->interval_s > 3600) {
+            f->interval_s = 3600;
+        }
+        f->optimistic = f->optimistic == 1;
+        data[0]       = f->optimistic;
+        data[1]       = f->interval_s & 255;
+        data[2]       = f->interval_s >> 8;
+        hal_nvm_write(item, sizeof(data), data);
+        return;
+    }
+    f->optimistic = ep <= 2;
+    f->interval_s = ep <= 2 ? 15 : 0;
+    if (hal_nvm_read(item, sizeof(data), data) == HAL_NVM_SUCCESS) {
+        uint16_t interval = data[1] | (data[2] << 8);
+        if (data[0] <= 1 && interval <= 3600) {
+            f->optimistic = data[0];
+            f->interval_s = interval;
+        }
+    }
+}
 
 bool switch_follows_bound(uint8_t ep) {
     if (!ep || ep >= 10 || !switch_cluster_by_endpoint[ep]) {
@@ -54,6 +87,21 @@ bool switch_follows_bound(uint8_t ep) {
     }
     const zigbee_relay_cluster *owner = indicator_owner(switch_cluster_by_endpoint[ep]);
     return owner && owner->indicator_led_mode == ZCL_ONOFF_INDICATOR_MODE_FOLLOW_BOUND;
+}
+
+uint8_t switch_feedback_state(uint8_t ep) {
+    if (!switch_follows_bound(ep)) {
+        return 0;
+    }
+    return indicator_owner(switch_cluster_by_endpoint[ep])->indicator_state;
+}
+
+// A prediction must never become a persisted or reported lamp state.
+void switch_feedback_preview(uint8_t ep, uint8_t on) {
+    if (switch_follows_bound(ep)) {
+        led_t *led = switch_cluster_by_endpoint[ep]->indicator_led;
+        on ? led_on(led) : led_off(led);
+    }
 }
 
 void switch_cluster_on_bound_report(uint8_t switch_ep, uint8_t on) {
@@ -164,10 +212,20 @@ void switch_cluster_add_to_endpoint(zigbee_switch_cluster *cluster,
     SETUP_ATTR(8, 0xff06, ZCL_DATA_TYPE_UINT16, ATTR_READONLY,
                feedback_status[cluster->endpoint]);
 
+    if (cluster->endpoint <= 3) {
+        feedback_options(cluster, false);
+        feedback_channel_t *f = &feedback_channels[cluster->endpoint];
+        SETUP_ATTR(9, 0xff07, ZCL_DATA_TYPE_BOOLEAN, ATTR_WRITABLE, f->optimistic);
+        SETUP_ATTR(10, 0xff08, ZCL_DATA_TYPE_UINT16, ATTR_WRITABLE, f->interval_s);
+        SETUP_ATTR(11, 0xff09, ZCL_DATA_TYPE_UINT16, ATTR_READONLY, f->reports);
+        SETUP_ATTR(12, 0xff0a, ZCL_DATA_TYPE_UINT16, ATTR_READONLY, f->responses);
+        SETUP_ATTR(13, 0xff0b, ZCL_DATA_TYPE_UINT16, ATTR_READONLY, f->received);
+    }
+
     // Configuration
     endpoint->clusters[endpoint->cluster_count].cluster_id =
         ZCL_CLUSTER_ON_OFF_SWITCH_CONFIG;
-    endpoint->clusters[endpoint->cluster_count].attribute_count = 9;
+    endpoint->clusters[endpoint->cluster_count].attribute_count = cluster->endpoint <= 3 ? 14 : 9;
     endpoint->clusters[endpoint->cluster_count].attributes      = cluster->attr_infos;
     endpoint->clusters[endpoint->cluster_count].is_server       = 1;
     endpoint->cluster_count++;
@@ -502,6 +560,10 @@ void synchronize_multistate_state(zigbee_switch_cluster *cluster) {
 
 void switch_cluster_on_write_attr(zigbee_switch_cluster *cluster,
                                   uint16_t attribute_id) {
+    if (attribute_id == 0xff07 || attribute_id == 0xff08) {
+        feedback_options(cluster, true);
+        return;
+    }
     printf("Index at write attr: %d\r\n", cluster->switch_idx);
     if (attribute_id == ZCL_ATTR_ONOFF_CONFIGURATION_SWITCH_RELAY_INDEX) {
         if (relay_clusters_cnt == 0) {

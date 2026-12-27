@@ -3,7 +3,7 @@ name: Build TS0013-BS Router OTA
 on:
   workflow_dispatch:
   push:
-    branches: [ts0013-feedback-diag]
+    branches: [ts0013-feedback-fast]
     paths:
       - '.github/workflows/build-ts0013.yml'
       - 'src/**'
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     # Do not publish from an upstream checkout or an arbitrary branch.
-    if: github.event.repository.fork == true && github.ref_name == 'ts0013-feedback-diag' && !startsWith(github.event.head_commit.message, 'style:')
+    if: github.event.repository.fork == true && github.ref_name == 'ts0013-feedback-fast' && !startsWith(github.event.head_commit.message, 'style:')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +55,7 @@ jobs:
           git branch --set-upstream-to="origin/${GITHUB_REF_NAME}"
           BOARD=SWITCH_BSEED_TOUCH_TS0013 DEVICE_TYPE=router make board/build
           make tools/update_converters
+          node --check zigbee2mqtt/converters/switch_custom.js
 
       - name: Verify the OTA image and stage only matching firmware
         run: |
@@ -68,7 +69,7 @@ jobs:
           from pathlib import Path
 
           folder = Path("bin/router/SWITCH_BSEED_TOUCH_TS0013")
-          images = [p for p in folder.glob("tlc_switch-1.1.5-*.zigbee")
+          images = [p for p in folder.glob("tlc_switch-1.1.6-*.zigbee")
                     if not p.stem.endswith(("-forced", "-from_tuya")) and p.stem.endswith(os.environ["GITHUB_SHA"][:8])]
           assert len(images) == 1, images
           ota = images[0]
@@ -76,8 +77,8 @@ jobs:
           magic, _, header_size, flags, mfr, image_type, version, _, _, size = struct.unpack_from(
               "<I5HIH32sI", image)
           assert (magic, header_size, flags, mfr, image_type) == (0x0BEEF11E, 56, 0, 4417, 43570)
-          assert 285487106 < version < 0xFFFFFFFF
-          assert version >> 8 == 0x110530
+          assert 285552645 < version < 0xFFFFFFFF
+          assert version >> 8 == 0x110630
           assert size == len(image)
           tag, length = struct.unpack_from("<HI", image, header_size)
           payload = image[header_size + 6:]
@@ -95,7 +96,19 @@ jobs:
           Path("ts0013-index-entry.json").write_text(json.dumps(entry))
           Path("ts0013-ota-path.txt").write_text(str(ota))
           print(f"Verified {ota}: {version:#010x}, {len(image)} bytes")
+          assert b'5e5ptb24;TS0013-BS;LD2;SB6u;RD3;IC3;SA0u;RD7;IC2;SA1u;RC0;IB5;M;' in payload
+          prev = json.loads(Path("zigbee2mqtt/ota/index_ts0013_diag.json").read_text())[0]
+          old = (folder / prev["fileName"]).read_bytes()
+          assert hashlib.sha512(old).hexdigest() == prev["sha512"] == "74b46fde3ec39f9164c0ab7ec8baf97e87ccf112ce79cc2b3c273b2c0ce230d1bfb6f5ffde667f55b487b55239b2f388f7b4e3e214b9bcf27a97856e5f818186"
+          assert struct.unpack_from("<HHI", old, 10) == (4417, 43570, 285552645)
+          forced = old[:14] + struct.pack("<I", 0xffffffff) + old[18:]
+          assert forced[62:] == old[62:]
+          rollback = folder / "tlc_switch-1.1.5-26882e7d-forced.zigbee"
+          rollback.write_bytes(forced)
+          prev.update(fileName=rollback.name, fileVersion=0xffffffff, sha512=hashlib.sha512(forced).hexdigest())
+          Path("rollback-entry.json").write_text(json.dumps(prev))
           PY
+          git add -f bin/router/SWITCH_BSEED_TOUCH_TS0013/tlc_switch-1.1.5-26882e7d-forced.zigbee
           ota="$(cat ts0013-ota-path.txt)"
           git add -f "$ota" "${ota%.zigbee}.bin" zigbee2mqtt/converters/switch_custom.js
 
@@ -112,8 +125,11 @@ jobs:
           entry = json.loads(Path("ts0013-index-entry.json").read_text())
           ota = Path("ts0013-ota-path.txt").read_text()
           entry["url"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/raw/{os.environ['FIRMWARE_SHA']}/{ota}"
-          Path("zigbee2mqtt/ota/index_ts0013_diag.json").write_text(json.dumps([entry], indent=2) + "\n")
+          Path("zigbee2mqtt/ota/index_ts0013_fast.json").write_text(json.dumps([entry], indent=2) + "\n")
+          prev = json.loads(Path("rollback-entry.json").read_text())
+          prev["url"] = entry["url"].rsplit("/", 1)[0] + "/" + prev["fileName"]
+          Path("zigbee2mqtt/ota/index_ts0013_fast_rollback.json").write_text(json.dumps([prev], indent=2) + "\n")
           PY
-          git add zigbee2mqtt/ota/index_ts0013_diag.json
+          git add zigbee2mqtt/ota/index_ts0013_fast.json zigbee2mqtt/ota/index_ts0013_fast_rollback.json
           git diff --cached --quiet || git commit -m "Publish pinned TS0013-BS OTA index"
           git push origin HEAD:"${GITHUB_REF_NAME}"

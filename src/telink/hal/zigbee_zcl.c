@@ -147,16 +147,30 @@ static cluster_forAppCb_t get_cmd_callback_by_cluster_id(u16 cluster_id) {
 }
 
 // Diagnostic format 1RRQQ: RR = report result, QQ = one-shot read result.
+// One state machine per button. No heap, repeated toggles or flash writes.
+typedef enum {
+    FB_IDLE, FB_START, FB_FIRST, FB_RETRY, FB_DEADLINE, FB_POLL
+} feedback_phase_t;
+
 typedef struct {
-    hal_task_t task;
-    uint32_t   sent;
-    u8         ep;
-    u8         seq;
-    bool       pending;
-    bool       waiting;
+    uint32_t         started;
+    uint32_t         due;
+    uint32_t         sent;
+    uint16_t         interval;
+    feedback_phase_t phase;
+    u8               seq;
+    u8               misses;
+    u8               expected;
+    u8               observed;
+    bool             pending;
+    bool             active;
+    bool             burst;
+    bool             preview;
 } feedback_query_t;
 
 static feedback_query_t queries[3];
+static uint32_t         feedback_ms;
+static uint32_t         feedback_ticks;
 
 static void trace_feedback(u8 ep, bool read, u8 code) {
     if (ep == 0 || ep > 3) {
@@ -224,50 +238,160 @@ static u8 check_source(const zclIncoming_t *msg) {
     return 0;
 }
 
-static void query_lamp(void *arg) {
-    feedback_query_t *         q = arg;
-    const aps_binding_entry_t *target;
+static bool local_command(const feedback_query_t *q) {
+    return q->phase == FB_FIRST || q->phase == FB_RETRY || q->phase == FB_DEADLINE;
+}
 
-    if (!q->waiting) {
-        return;
+static void finish_feedback(u8 ep, bool success) {
+    feedback_query_t *q = &queries[ep - 1];
+
+    q->pending = false;
+    q->phase   = FB_IDLE;
+    if (q->preview) {
+        switch_feedback_preview(ep, switch_feedback_state(ep));
+        q->preview = false;
     }
-    q->waiting = false;
-    if (!switch_follows_bound(q->ep) || !zb_isDeviceJoinedNwk()) {
-        trace_feedback(q->ep, true, 6);
-        return;
+    if (success) {
+        q->misses = 0;
+    } else if (q->misses < 5) {
+        ++q->misses;
     }
-    u8 error = single_target(q->ep, &target);
+    // Back off only background requests. A press always gets an immediate check.
+    uint32_t pause = ((uint32_t)q->interval * 1000) << q->misses;
+    if (pause > 3600000) {
+        pause = 3600000;
+    }
+    q->due = feedback_ms + pause;
+}
+
+static bool query_lamp(u8 ep) {
+    feedback_query_t *         q = &queries[ep - 1];
+    const aps_binding_entry_t *target;
+    u8 error = single_target(ep, &target);
+
+    q->pending = false;
     if (error) {
-        trace_feedback(q->ep, true, error);
-        return;
+        trace_feedback(ep, true, error);
+        return false;
     }
-    epInfo_t dst = { 0 };
+    epInfo_t dst;
+    TL_SETSTRUCTCONTENT(dst, 0);
     dst.profileId   = HA_PROFILE_ID;
     dst.dstAddrMode = APS_DSTADDR_EP_NOTPRESETNT;
     u8 attr[2] = { 0, 0 };
     q->seq     = ZCL_SEQ_NUM;
-    q->sent    = hal_millis();
-    q->pending = zcl_sendCmd(q->ep, &dst, ZCL_CLUSTER_GEN_ON_OFF, ZCL_CMD_READ,
+    q->sent    = feedback_ms;
+    q->pending = zcl_sendCmd(ep, &dst, ZCL_CLUSTER_GEN_ON_OFF, ZCL_CMD_READ,
                              0, ZCL_FRAME_CLIENT_SERVER_DIR, 1, 0, q->seq,
                              sizeof(attr), attr) == ZCL_STA_SUCCESS;
-    trace_feedback(q->ep, true, q->pending ? 2 : 3);
+    trace_feedback(ep, true, q->pending ? 2 : 3);
+    return q->pending;
 }
 
-static void schedule_feedback(u8 ep) {
-    if (ep == 0 || ep > 3 || !switch_follows_bound(ep)) {
+static void schedule_feedback(u8 ep, u8 cmd) {
+    if (!ep || ep > 3 || !switch_follows_bound(ep) || !zb_isDeviceJoinedNwk()) {
+        return;
+    }
+    const aps_binding_entry_t *target;
+    u8 error = single_target(ep, &target);
+    if (error) {
+        trace_feedback(ep, true, error);
         return;
     }
     feedback_query_t *q = &queries[ep - 1];
-    if (!q->ep) {
-        q->ep           = ep;
-        q->task.arg     = q;
-        q->task.handler = query_lamp;
-        hal_tasks_init(&q->task);
-    }
+    q->burst = local_command(q);
+    u8 previous = q->burst ? q->expected : switch_feedback_state(ep);
+    q->expected         = cmd == ZCL_CMD_ONOFF_TOGGLE ? !previous : cmd == ZCL_CMD_ONOFF_ON;
+    q->observed         = 2;
+    q->active           = true;
+    q->interval         = feedback_channels[ep].interval_s;
+    q->started          = feedback_ms;
     q->pending          = false;
-    q->waiting          = true;
+    q->phase            = FB_FIRST;
+    q->due              = feedback_ms + 300;
     feedback_status[ep] = 10001;
-    hal_tasks_schedule(&q->task, 750);
+    if (feedback_channels[ep].optimistic) {
+        q->preview = true;
+        switch_feedback_preview(ep, q->expected);
+    }
+}
+
+static void service_feedback(u8 ep, bool joined) {
+    feedback_query_t *  q = &queries[ep - 1];
+    feedback_channel_t *f = &feedback_channels[ep];
+
+    if (!joined || !switch_follows_bound(ep)) {
+        if (q->active) {
+            finish_feedback(ep, false);
+            q->active = false;
+            trace_feedback(ep, true, 6);
+        }
+        return;
+    }
+    if (!q->active) {
+        q->active   = true;
+        q->interval = f->interval_s;
+        q->misses   = 0;
+        q->phase    = FB_START;
+        q->due      = feedback_ms + 5000 + 7500 * (ep - 1);
+    }
+    if (q->interval != f->interval_s) {
+        q->interval = f->interval_s;
+        if (q->phase == FB_IDLE || q->phase == FB_POLL) {
+            finish_feedback(ep, true);
+        }
+    }
+    if (q->preview && !f->optimistic) {
+        switch_feedback_preview(ep, switch_feedback_state(ep));
+        q->preview = false;
+    }
+    if ((int32_t)(feedback_ms - q->due) < 0) {
+        return;
+    }
+    if (local_command(q)) {
+        uint32_t elapsed = feedback_ms - q->started;
+        if (elapsed >= 3000) {
+            if (q->observed <= 1) {
+                switch_cluster_on_bound_report(ep, q->observed);
+            }
+            if (q->pending) {
+                trace_feedback(ep, true, 5);
+            }
+            finish_feedback(ep, q->observed <= 1);
+            return;
+        }
+        query_lamp(ep);
+        q->phase = elapsed < 1200 ? FB_RETRY : FB_DEADLINE;
+        q->due   = q->started + (elapsed < 1200 ? 1200 : 3000);
+    } else if (q->phase == FB_POLL) {
+        trace_feedback(ep, true, 5);
+        finish_feedback(ep, false);
+    } else if (q->phase == FB_START || q->interval) {
+        if (query_lamp(ep)) {
+            q->phase = FB_POLL;
+            q->due   = feedback_ms + 3000;
+        } else {
+            finish_feedback(ep, false);
+        }
+    }
+}
+
+// Use unsigned deltas before converting ticks to milliseconds: the 16 MHz
+// hardware clock wraps every 268 seconds. Long intervals can span many wraps.
+void telink_feedback_tick(void) {
+    uint32_t ticks = clock_time();
+    uint32_t delta = ticks - feedback_ticks;
+
+    if (delta < 10 * CLOCK_16M_SYS_TIMER_CLK_1MS) {
+        return;
+    }
+    uint32_t ms = delta / CLOCK_16M_SYS_TIMER_CLK_1MS;
+    feedback_ticks += ms * CLOCK_16M_SYS_TIMER_CLK_1MS;
+    feedback_ms    += ms;
+    bool joined = zb_isDeviceJoinedNwk();
+    for (u8 ep = 1; ep <= 3; ++ep) {
+        service_feedback(ep, joined);
+    }
 }
 
 static void handle_feedback(const zclIncoming_t *msg, bool read) {
@@ -280,7 +404,8 @@ static void handle_feedback(const zclIncoming_t *msg, bool read) {
     }
     feedback_query_t *q = &queries[ep - 1];
     if (read && (!q->pending || msg->hdr.seqNum != q->seq ||
-                 (uint32_t)(hal_millis() - q->sent) > 4000)) {
+                 (uint32_t)(feedback_ms - q->sent) >= 3000 ||
+                 (local_command(q) && (uint32_t)(feedback_ms - q->started) >= 3000))) {
         return;
     }
     if (msg->hdr.frmCtrl.bf.manufSpec || msg->hdr.frmCtrl.bf.type != ZCL_FRAME_TYPE_PROFILE_CMD ||
@@ -317,13 +442,32 @@ static void handle_feedback(const zclIncoming_t *msg, bool read) {
         trace_feedback(ep, read, 18);
         return;
     }
-    if (q->waiting || (!read && q->pending)) {
+    u8 on = *data;
+    if (read) {
+        ++feedback_channels[ep].responses;
+        q->pending = false;
+    } else {
+        ++feedback_channels[ep].reports;
+    }
+    trace_feedback(ep, read, 20 + on);
+    if (local_command(q)) {
+        // A report has no transaction ID tying it to this press. A burst or
+        // a contrary report requires a fresh read before settling the LED.
+        if (!read && (q->burst || q->expected != on)) {
+            return;
+        }
+        if (read && q->phase == FB_RETRY && q->expected != on) {
+            // A lamp may still be fading. Verify once more at 1.2 s.
+            q->observed = on;
+            return;
+        }
+    }
+    if (!read && (q->pending || local_command(q))) {
         trace_feedback(ep, true, 4);
     }
-    q->waiting = false;
-    q->pending = false;
-    trace_feedback(ep, read, 20 + *data);
-    switch_cluster_on_bound_report(ep, *data);
+    q->preview = false;
+    switch_cluster_on_bound_report(ep, on);
+    finish_feedback(ep, true);
 }
 
 static void zcl_incoming_message_callback(zclIncoming_t *pInHdlrMsg) {
@@ -355,8 +499,13 @@ static void af_rx_callback(void *arg) {
     }
     const apsdeDataInd_t *packet = arg;
     if (packet && packet->indInfo.cluster_id == ZCL_CLUSTER_GEN_ON_OFF &&
-        packet->asduLen >= 3 && (packet->asdu[0] & 7) == 0 && packet->asdu[2] == ZCL_CMD_REPORT) {
-        trace_feedback(packet->indInfo.dst_ep, false, 1);
+        packet->asduLen >= 3 && (packet->asdu[0] & 3) == 0) {
+        u8 offset = (packet->asdu[0] & 4) ? 4 : 2;
+        u8 ep     = packet->indInfo.dst_ep;
+        if (ep && ep <= 3 && packet->asduLen > offset && packet->asdu[offset] == ZCL_CMD_REPORT) {
+            ++feedback_channels[ep].received;
+            trace_feedback(ep, false, 1);
+        }
     }
     zcl_rx_handler(arg);
 }
@@ -455,7 +604,7 @@ hal_zigbee_status_t hal_zigbee_send_cmd_to_bindings(const hal_zigbee_cmd *cmd) {
     if (result == ZCL_STA_SUCCESS && cmd->cluster_id == ZCL_CLUSTER_GEN_ON_OFF &&
         cmd->cluster_specific && cmd->command_id <= ZCL_CMD_ONOFF_TOGGLE &&
         cmd->direction == HAL_ZIGBEE_DIR_CLIENT_TO_SERVER) {
-        schedule_feedback(cmd->endpoint);
+        schedule_feedback(cmd->endpoint, cmd->command_id);
     }
     return HAL_ZIGBEE_OK;
 }

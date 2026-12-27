@@ -127,7 +127,7 @@ const romasku = {
             cluster: "genOnOff",
             attribute: { ID: 0xff01, type: 0x30 }, // Enum8
             description: extended
-                ? "manual_no_flash suppresses button flashes. follow_bound mirrors OnOff reports from one directly bound device (reverse binding required; local relay mode unchanged). Both require matching firmware."
+                ? "manual_no_flash suppresses button flashes. follow_bound tracks one directly bound lamp with reports and read-back. Reverse binding enables unsolicited feedback. Both require matching firmware."
                 : "Mode for the relay indicator LED",
             entityCategory: "config",
         }),
@@ -477,6 +477,35 @@ const definitions = [
             romasku.bindedMode("{{switchName}}_binded_mode", "{{switchName}}"),
             romasku.longPressDuration("{{switchName}}_long_press_duration", "{{switchName}}"),
             romasku.levelMoveRate("{{switchName}}_level_move_rate", "{{switchName}}"),
+            {% if "TS0013-BS" in device.zb_models and loop.index <= 2 %}
+            binary({
+                name: "{{switchName}}_optimistic_indicator",
+                endpointName: "{{switchName}}", cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff07, type: 0x10 }, valueOn: ["ON", 1], valueOff: ["OFF", 0],
+                description: "Preview the expected LED immediately on a local OnOff command in follow_bound. Revert on timeout.",
+                access: "ALL", entityCategory: "config", reporting: false,
+            }),
+            numeric({
+                name: "{{switchName}}_feedback_interval",
+                endpointNames: ["{{switchName}}"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff08, type: 0x21 }, unit: "s", valueMin: 0, valueMax: 3600, valueStep: 1,
+                description: "Background read interval when no feedback arrives. 0 disables periodic reads. Startup and press checks remain.",
+                access: "ALL", entityCategory: "config", reporting: false,
+            }),
+            {% for suffix, attr, info in [
+                ("feedback_status", "0xff06", "1RRQQ: report result and last query result. 20/21 mean OFF/ON."),
+                ("lamp_reports", "0xff09", "Accepted OnOff reports since boot. Refresh to read."),
+                ("lamp_reads", "0xff0a", "Accepted replies to switch reads since boot. Refresh to read."),
+                ("raw_reports", "0xff0b", "OnOff cluster reports at this endpoint before sender and attribute checks. Refresh to read.")
+            ] %}
+            numeric({
+                name: "{{switchName}}_{{suffix}}",
+                endpointNames: ["{{switchName}}"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: {{attr}}, type: 0x21 }, description: "{{info}}",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            {% endfor %}
+            {% endif %}
             {% endfor %}
             {% for relayName in device.relayIndicatorNames %}
             romasku.relayIndicatorMode("{{relayName}}_indicator_mode", "{{relayName}}"{% if "TS0013-BS" in device.zb_models %}, true{% endif %}),

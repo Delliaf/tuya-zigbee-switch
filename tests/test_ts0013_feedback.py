@@ -150,3 +150,32 @@ def test_ts0013_toggle_timing_and_feedback_during_hold():
             assert [e.cmd for e in dev.zcl_list_cmds(ep, ONOFF)] == (
                 [z.ZCL_CMD_ONOFF_TOGGLE] if ep == 2 else []
             )
+
+
+def test_feedback_preferences_survive_115_roundtrip():
+    old = os.getenv("TS0013_LEGACY_STUB", "./build/stub/stub_device")
+    with StubProc(device_config=CFG) as proc:
+        dev = Device(proc)
+        for setting in settings():
+            dev.write_zigbee_attr(*setting)
+        for ep in (1, 2, 3):
+            assert dev.read_zigbee_attr(ep, SWITCH, 0xff07) == ("1" if ep < 3 else "0")
+            assert dev.read_zigbee_attr(ep, SWITCH, 0xff08) == ("15" if ep < 3 else "0")
+            for attr in (0xff09, 0xff0a, 0xff0b):
+                assert dev.read_zigbee_attr(ep, SWITCH, attr) == "0"
+            dev.write_zigbee_attr(ep + 3, ONOFF, MODE, FOLLOW if ep < 3 else SAME)
+        dev.write_zigbee_attr(1, SWITCH, 0xff07, 0)
+        dev.write_zigbee_attr(1, SWITCH, 0xff08, 0)
+        dev.write_zigbee_attr(2, SWITCH, 0xff08, 3600)
+    with StubProc(cmd=[old], device_config=CFG) as proc:
+        dev = Device(proc)
+        check_settings(dev, True)
+        assert proc.exec("bound_onoff 2 1").ok
+        assert dev.get_gpio("C2", refresh=True)
+    with StubProc(device_config=CFG) as proc:
+        dev = Device(proc)
+        check_settings(dev, True)
+        assert dev.read_zigbee_attr(1, SWITCH, 0xff07) == "0"
+        assert dev.read_zigbee_attr(1, SWITCH, 0xff08) == "0"
+        assert dev.read_zigbee_attr(2, SWITCH, 0xff07) == "1"
+        assert dev.read_zigbee_attr(2, SWITCH, 0xff08) == "3600"

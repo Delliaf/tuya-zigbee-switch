@@ -25,7 +25,7 @@ typedef struct {
     uint8_t              relay_index;
     uint8_t              binded_mode;
     button_t *           button;
-    hal_zigbee_attribute attr_infos[9];
+    hal_zigbee_attribute attr_infos[14];
     uint16_t             multistate_state;
     hal_zigbee_attribute multistate_attr_infos[4];
     uint8_t              level_move_rate;
@@ -41,7 +41,19 @@ void switch_cluster_callback_attr_write_trampoline(uint8_t endpoint,
 
 void update_switch_clusters(void);
 
-extern uint16_t feedback_status[10];
+typedef struct {
+    uint16_t interval_s;
+    uint16_t reports;
+    uint16_t responses;
+    uint16_t received;
+    uint8_t  optimistic;
+} feedback_channel_t;
+
+extern feedback_channel_t feedback_channels[4];
+extern uint16_t           feedback_status[10];
+uint8_t switch_feedback_state(uint8_t ep);
+void switch_feedback_preview(uint8_t ep, uint8_t on);
+void telink_feedback_tick(void);
 bool switch_follows_bound(uint8_t ep);
 
 // Called only after the HAL has verified the sender against a local binding.
