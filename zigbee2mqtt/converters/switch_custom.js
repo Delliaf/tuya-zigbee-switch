@@ -124,7 +124,7 @@ const romasku = {
             cluster: "genOnOff",
             attribute: { ID: 0xff01, type: 0x30 }, // Enum8
             description: extended
-                ? "manual_no_flash suppresses button flashes. follow_bound mirrors OnOff reports from one directly bound device (reverse binding required; local relay mode unchanged). Both require matching firmware."
+                ? "manual_no_flash suppresses button flashes. follow_bound tracks one directly bound lamp with reports and read-back. Reverse binding enables unsolicited feedback. Both require matching firmware."
                 : "Mode for the relay indicator LED",
             entityCategory: "config",
         }),
@@ -11498,6 +11498,44 @@ const definitions = [
             romasku.bindedMode("switch_left_binded_mode", "switch_left"),
             romasku.longPressDuration("switch_left_long_press_duration", "switch_left"),
             romasku.levelMoveRate("switch_left_level_move_rate", "switch_left"),
+            binary({
+                name: "switch_left_optimistic_indicator",
+                endpointName: "switch_left", cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff07, type: 0x10 }, valueOn: ["ON", 1], valueOff: ["OFF", 0],
+                description: "Preview the expected LED immediately on a local OnOff command in follow_bound. Revert on timeout.",
+                access: "ALL", entityCategory: "config", reporting: false,
+            }),
+            numeric({
+                name: "switch_left_feedback_interval",
+                endpointNames: ["switch_left"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff08, type: 0x21 }, unit: "s", valueMin: 0, valueMax: 3600, valueStep: 1,
+                description: "Background read interval when no feedback arrives. 0 disables periodic reads. Startup and press checks remain.",
+                access: "ALL", entityCategory: "config", reporting: false,
+            }),
+            numeric({
+                name: "switch_left_feedback_status",
+                endpointNames: ["switch_left"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff06, type: 0x21 }, description: "1RRQQ: report result and last query result. 20/21 mean OFF/ON.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            numeric({
+                name: "switch_left_lamp_reports",
+                endpointNames: ["switch_left"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff09, type: 0x21 }, description: "Accepted OnOff reports since boot. Refresh to read.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            numeric({
+                name: "switch_left_lamp_reads",
+                endpointNames: ["switch_left"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff0a, type: 0x21 }, description: "Accepted replies to switch reads since boot. Refresh to read.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            numeric({
+                name: "switch_left_raw_reports",
+                endpointNames: ["switch_left"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff0b, type: 0x21 }, description: "OnOff cluster reports at this endpoint before sender and attribute checks. Refresh to read.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
             romasku.pressAction("switch_middle_press_action", "switch_middle"),
             romasku.switchMode("switch_middle_mode", "switch_middle"),
             romasku.switchAction("switch_middle_action_mode", "switch_middle"),
@@ -11506,6 +11544,44 @@ const definitions = [
             romasku.bindedMode("switch_middle_binded_mode", "switch_middle"),
             romasku.longPressDuration("switch_middle_long_press_duration", "switch_middle"),
             romasku.levelMoveRate("switch_middle_level_move_rate", "switch_middle"),
+            binary({
+                name: "switch_middle_optimistic_indicator",
+                endpointName: "switch_middle", cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff07, type: 0x10 }, valueOn: ["ON", 1], valueOff: ["OFF", 0],
+                description: "Preview the expected LED immediately on a local OnOff command in follow_bound. Revert on timeout.",
+                access: "ALL", entityCategory: "config", reporting: false,
+            }),
+            numeric({
+                name: "switch_middle_feedback_interval",
+                endpointNames: ["switch_middle"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff08, type: 0x21 }, unit: "s", valueMin: 0, valueMax: 3600, valueStep: 1,
+                description: "Background read interval when no feedback arrives. 0 disables periodic reads. Startup and press checks remain.",
+                access: "ALL", entityCategory: "config", reporting: false,
+            }),
+            numeric({
+                name: "switch_middle_feedback_status",
+                endpointNames: ["switch_middle"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff06, type: 0x21 }, description: "1RRQQ: report result and last query result. 20/21 mean OFF/ON.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            numeric({
+                name: "switch_middle_lamp_reports",
+                endpointNames: ["switch_middle"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff09, type: 0x21 }, description: "Accepted OnOff reports since boot. Refresh to read.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            numeric({
+                name: "switch_middle_lamp_reads",
+                endpointNames: ["switch_middle"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff0a, type: 0x21 }, description: "Accepted replies to switch reads since boot. Refresh to read.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
+            numeric({
+                name: "switch_middle_raw_reports",
+                endpointNames: ["switch_middle"], cluster: "genOnOffSwitchCfg",
+                attribute: { ID: 0xff0b, type: 0x21 }, description: "OnOff cluster reports at this endpoint before sender and attribute checks. Refresh to read.",
+                access: "STATE_GET", entityCategory: "diagnostic", reporting: false,
+            }),
             romasku.pressAction("switch_right_press_action", "switch_right"),
             romasku.switchMode("switch_right_mode", "switch_right"),
             romasku.switchAction("switch_right_action_mode", "switch_right"),
