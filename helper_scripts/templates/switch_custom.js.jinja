@@ -117,14 +117,18 @@ const romasku = {
             description: "Action of the switch: 'released' or 'press' or 'long_press'",
             entityCategory: "diagnostic",
         }),
-    relayIndicatorMode: (name, endpointName) =>
+    relayIndicatorMode: (name, endpointName, extended = false) =>
         enumLookup({
             name,
             endpointName,
-            lookup: { same: 0, opposite: 1, manual: 2 },
+            lookup: extended
+                ? { same: 0, opposite: 1, manual: 2, manual_no_flash: 3, follow_bound: 4 }
+                : { same: 0, opposite: 1, manual: 2 },
             cluster: "genOnOff",
             attribute: { ID: 0xff01, type: 0x30 }, // Enum8
-            description: "Mode for the relay indicator LED",
+            description: extended
+                ? "manual_no_flash suppresses button flashes. follow_bound mirrors OnOff reports from one directly bound device (reverse binding required; local relay mode unchanged). Both require matching firmware."
+                : "Mode for the relay indicator LED",
             entityCategory: "config",
         }),
     relayIndicator: (name, endpointName) =>
@@ -475,7 +479,7 @@ const definitions = [
             romasku.levelMoveRate("{{switchName}}_level_move_rate", "{{switchName}}"),
             {% endfor %}
             {% for relayName in device.relayIndicatorNames %}
-            romasku.relayIndicatorMode("{{relayName}}_indicator_mode", "{{relayName}}"),
+            romasku.relayIndicatorMode("{{relayName}}_indicator_mode", "{{relayName}}"{% if "TS0013-BS" in device.zb_models %}, true{% endif %}),
             romasku.relayIndicator("{{relayName}}_indicator", "{{relayName}}"),
             {% endfor %}
             {% for coverName in device.coverNames %}
