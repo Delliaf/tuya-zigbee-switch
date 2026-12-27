@@ -62,6 +62,7 @@ jobs:
           source .venv/bin/activate
           python - <<'PY'
           import hashlib
+          import subprocess
           import os
           import json
           import struct
@@ -98,7 +99,8 @@ jobs:
           print(f"Verified {ota}: {version:#010x}, {len(image)} bytes")
           assert b'5e5ptb24;TS0013-BS;LD2;SB6u;RD3;IC3;SA0u;RD7;IC2;SA1u;RC0;IB5;M;' in payload
           prev = json.loads(Path("zigbee2mqtt/ota/index_ts0013_diag.json").read_text())[0]
-          old = (folder / prev["fileName"]).read_bytes()
+          # board/build clears its output directory. Read the original from the pinned commit.
+          old = subprocess.check_output(["git", "show", "7ccd157242c551b4742e8de08b8bdf512fe0c65e:" + str(folder / prev["fileName"])])
           assert hashlib.sha512(old).hexdigest() == prev["sha512"] == "74b46fde3ec39f9164c0ab7ec8baf97e87ccf112ce79cc2b3c273b2c0ce230d1bfb6f5ffde667f55b487b55239b2f388f7b4e3e214b9bcf27a97856e5f818186"
           assert struct.unpack_from("<HHI", old, 10) == (4417, 43570, 285552645)
           forced = old[:14] + struct.pack("<I", 0xffffffff) + old[18:]
