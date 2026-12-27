@@ -21,7 +21,7 @@ concurrency:
 jobs:
   build:
     # Do not publish from an upstream checkout or an arbitrary branch.
-    if: github.event.repository.fork == true && github.ref_name == 'ts0013-feedback-diag'
+    if: github.event.repository.fork == true && github.ref_name == 'ts0013-feedback-diag' && !startsWith(github.event.head_commit.message, 'style:')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +61,7 @@ jobs:
           source .venv/bin/activate
           python - <<'PY'
           import hashlib
+          import os
           import json
           import struct
           import zlib
@@ -68,7 +69,7 @@ jobs:
 
           folder = Path("bin/router/SWITCH_BSEED_TOUCH_TS0013")
           images = [p for p in folder.glob("tlc_switch-1.1.5-*.zigbee")
-                    if not p.stem.endswith(("-forced", "-from_tuya"))]
+                    if not p.stem.endswith(("-forced", "-from_tuya")) and p.stem.endswith(os.environ["GITHUB_SHA"][:8])]
           assert len(images) == 1, images
           ota = images[0]
           image = ota.read_bytes()
